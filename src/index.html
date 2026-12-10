@@ -203,6 +203,8 @@
     { syms: 20, secs: 65, ice: 6 }
   ];
   var HINTS = 3, SHUFFLES = 3;
+  // 连消奖励：3 秒窗口内连满 COMBO_BONUS_EVERY 对的倍数就 +1 秒，每关最多挣 COMBO_BONUS_MAX 秒
+  var COMBO_BONUS_EVERY = 3, COMBO_BONUS_SEC = 1, COMBO_BONUS_MAX = 5;
   var BEST_KEY = 'qtgame-onet-best';
   var SAVE_KEY = 'qtgame-onet-save';   // 整局存档：关卡/盘面/冰冻/时间/分数/资源/广告次数
 
@@ -215,7 +217,7 @@
   var againBtn = $('again'), retryBtn = $('retry');
   var adHintBtn = $('adHint'), adShuffleBtn = $('adShuffle'), adTimeBtn = $('adTime'), adHintText = $('adHintText');
 
-  var grid, els, tilesLeft, score, best, combo, lastMatch, timeLeft, timer, lastTick, lastSec;
+  var grid, els, tilesLeft, score, best, combo, lastMatch, timeLeft, timer, lastTick, lastSec, comboBonus;
   var sel, hints, shuffles, running;
   var level = 0, ice = {}, pendingNext = false;
   var adUsed = { hint: 0, shuffle: 0, time: 0 }, adPending = null;
@@ -238,7 +240,8 @@
         score: src ? src.score : score, combo: src ? src.combo : combo,
         lastMatch: src ? src.lastMatch : lastMatch,
         hints: src ? src.hints : hints, shuffles: src ? src.shuffles : shuffles,
-        adUsed: src ? src.adUsed : adUsed, snapshot: levelSnapshot
+        adUsed: src ? src.adUsed : adUsed, snapshot: levelSnapshot,
+        comboBonus: failed ? 0 : comboBonus
       }));
     } catch (e) {}
   }
@@ -307,6 +310,12 @@
       var f = 700 + Math.min(n, 6) * 60;
       tone(f, 0.09, 'triangle', 0.06);
       tone(f * 1.5, 0.14, 'sine', 0.05, 0.06);
+    },
+    // 连消加时：顺着 clear 的音高再往上八度，连得越狠加时音越高，和配乐同一条上升线
+    bonus: function (n) {
+      var f = 700 + Math.min(n, 6) * 60;
+      tone(f * 2, 0.10, 'sine', 0.045, 0.02);
+      tone(f * 3, 0.16, 'sine', 0.04, 0.09);
     },
     hint: function () { tone(880, 0.09, 'sine', 0.05); tone(1320, 0.16, 'sine', 0.04, 0.07); },
     shuffle: function () { tone(420, 0.10, 'triangle', 0.05); tone(320, 0.12, 'triangle', 0.05, 0.09); },
@@ -614,8 +623,17 @@
     lastMatch = now;
     var gain = 100 + (combo > 1 ? Math.min(200, 50 * (combo - 1)) : 0);
     score += gain;
+    // 连消加时：连满 COMBO_BONUS_EVERY 对的倍数就 +1 秒，每关封顶；和音调升高共用同一个连击数
+    var bonus = combo % COMBO_BONUS_EVERY === 0 && comboBonus < COMBO_BONUS_MAX;
+    if (bonus) {
+      comboBonus++;
+      timeLeft += COMBO_BONUS_SEC;
+      lastSec = Math.ceil(timeLeft);        // 加时后重设滴答基准，别让末段警告音误报
+      paintTime();
+    }
     sfx.clear(combo);
-    floatText(a, '+' + gain + (combo > 1 ? '×' + combo : ''));
+    if (bonus) sfx.bonus(combo);            // 加时音顺着 clear 往上八度，连得越狠音越高
+    floatText(a, '+' + gain + (combo > 1 ? '×' + combo : '') + (bonus ? ' +' + COMBO_BONUS_SEC + 's' : ''));
     paint();
 
     if (!tilesLeft) { nextStage(); return; }   // nextStage 内部会存过关态
@@ -804,6 +822,7 @@
     if (fresh !== false) clearSave();     // 默认新开清档；从存档恢复路径传 false
     level = 0; pendingNext = false;
     score = 0; combo = 1; lastMatch = 0;
+    comboBonus = 0;
     hints = HINTS; shuffles = SHUFFLES;
     adUsed = { hint: 0, shuffle: 0, time: 0 }; adPending = null;
     resetBoard();
@@ -820,6 +839,7 @@
   function continueLevel() {
     stopClock();
     level++; pendingNext = false;
+    comboBonus = 0;           // 加时额度按关重置，不在关卡间累积
     resetBoard();
     takeSnapshot();           // 新关的起点，失败重试回退到这里
     over.classList.remove('on');
@@ -832,6 +852,7 @@
   // 失败后重试本关：回退分数/资源到进关快照，重发盘面，时间重置
   function retryLevel() {
     restoreSnapshot();
+    comboBonus = 0;           // 重试本关等于这一关重开，加时额度也重来
     resetBoard();
     over.classList.remove('on');
     overMode = '';
@@ -857,6 +878,7 @@
     score = s.score; combo = s.combo; lastMatch = s.lastMatch;
     hints = s.hints; shuffles = s.shuffles;
     adUsed = { hint: s.adUsed.hint, shuffle: s.adUsed.shuffle, time: s.adUsed.time }; adPending = null;
+    comboBonus = s.comboBonus || 0;   // 老存档没这个字段，按 0 起算
     // 由 grid 重建盘面与 DOM
     for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) grid[y][x] = s.grid[y][x] || 0;
     tilesLayer.innerHTML = '';
