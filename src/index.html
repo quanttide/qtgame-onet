@@ -34,6 +34,12 @@
   .score.bump b{animation:bump .22s ease}
   @keyframes bump{0%{transform:scale(1)}45%{transform:scale(1.18); color:var(--hot)}100%{transform:scale(1)}}
 
+  .modeline{display:flex; align-items:center; gap:6px; font-size:11px; color:var(--dim); letter-spacing:1px}
+  .modeline button{flex:1; padding:7px 0; border-radius:8px; background:var(--panel); border:1px solid var(--line);
+    color:var(--dim); font:inherit; font-size:12px; cursor:pointer}
+  .modeline button.on{background:linear-gradient(#ffe2ac,#f2a33c); border-color:var(--hot); color:#3a2a12; font-weight:700}
+  .modeline button:active{background:#3a3128}
+
   .status{display:flex; flex-direction:column; gap:6px}
   .bar{height:6px; border-radius:3px; background:#221c15; border:1px solid var(--line); overflow:hidden}
   .bar i{display:block; height:100%; width:100%; border-radius:3px;
@@ -149,6 +155,12 @@
     </div>
   </header>
 
+  <div class="modeline">
+    <span>模式</span>
+    <button id="modeClassic" type="button" class="on">经典五关</button>
+    <button id="modeEndless" type="button">无尽模式</button>
+  </div>
+
   <div class="status">
     <div class="bar" id="bar"><i id="timeBar"></i></div>
     <div class="meta"><span id="left">第 1 关 · 24 对</span><span id="time">90s</span></div>
@@ -197,6 +209,10 @@
   var REVIVE_SECS = 30, REVIVE_LIMIT = 1;   // 复活＝看广告换 30 秒，接着当前盘面打；每关 1 次
 
   // ---- 盘面 ----
+  // 模式：经典打完五关结算；无尽从第 6 关起沿用第 5 关配置，关卡不封顶、没有通关结算
+  var MODES = { CLASSIC: 'classic', ENDLESS: 'endless' };
+  var MODE_KEY = 'qtgame-onet-mode';
+
   var COLS = 8, ROWS = 6;            // 可见格子：48 块，24 对
   var W = COLS + 2, H = ROWS + 2;    // 外圈一圈空道，连线允许从盘外绕
   var PAIRS = COLS * ROWS / 2;
@@ -213,7 +229,8 @@
   ];
   var HINTS = 3, SHUFFLES = 3;
   var BEST_KEY = 'qtgame-onet-best';
-  var SAVE_KEY = 'qtgame-onet-save';   // 整局存档：关卡/盘面/冰冻/时间/分数/资源/广告次数
+  var BEST_ENDLESS_KEY = 'qtgame-onet-best-endless';   // 无尽单记最高分，别拿长局刷经典记录
+  var SAVE_KEY = 'qtgame-onet-save';   // 整局存档：模式/关卡/盘面/冰冻/时间/分数/资源/广告次数
 
   var $ = function (id) { return document.getElementById(id); };
   var board = $('board'), tilesLayer = $('tiles'), svg = $('paths'), bar = $('bar');
@@ -223,14 +240,27 @@
   var over = $('over'), overTitle = $('overTitle'), overText = $('overText');
   var againBtn = $('again'), retryBtn = $('retry'), reviveBtn = $('revive');
   var adHintBtn = $('adHint'), adShuffleBtn = $('adShuffle'), adTimeBtn = $('adTime'), adHintText = $('adHintText');
+  var modeClassicBtn = $('modeClassic'), modeEndlessBtn = $('modeEndless');
 
   var grid, els, tilesLeft, score, best, combo, lastMatch, timeLeft, timer, lastTick, lastSec;
   var sel, hints, shuffles, running;
-  var level = 0, ice = {}, pendingNext = false;
+  var mode = MODES.CLASSIC, level = 0, ice = {}, pendingNext = false;
   var adUsed = { hint: 0, shuffle: 0, time: 0, revive: 0 }, adPending = null;
   var bootAt = Date.now();   // 云存档的 playtime 从这次打开算
   var levelSnapshot = null;   // 进本关时的资源快照，供「重试本关」回退
   var overMode = '';          // 结算卡模式：win / next / lose / failed / resume
+
+  function modeName() { return mode === MODES.ENDLESS ? '无尽模式' : '经典五关'; }
+  function paintMode() {
+    modeClassicBtn.classList.toggle('on', mode === MODES.CLASSIC);
+    modeEndlessBtn.classList.toggle('on', mode === MODES.ENDLESS);
+  }
+  function bestKey() { return mode === MODES.ENDLESS ? BEST_ENDLESS_KEY : BEST_KEY; }
+  function readBest() { try { return parseInt(localStorage.getItem(bestKey()), 10) || 0; } catch (e) { return 0; } }
+  // 无尽越过第 5 关后不再加码：图案、时长、冰冻都停在第 5 关那一档
+  function levelCfg(n) {
+    return (mode === MODES.ENDLESS && n >= LEVELS.length) ? LEVELS[LEVELS.length - 1] : LEVELS[n];
+  }
 
   // ---- 存档：整局状态写 localStorage，关掉页面时间暂停，下次打开接着玩 ----
   function saveGame(failed) {
@@ -242,7 +272,7 @@
       var snap = [];
       for (var y = 0; y < H; y++) snap.push(grid[y].slice());
       var json = JSON.stringify({
-        v: 1, t: Date.now(), failed: !!failed, level: level,
+        v: 2, mode: mode, t: Date.now(), failed: !!failed, level: level,
         grid: failed ? [] : snap, ice: failed ? {} : ice,
         tilesLeft: failed ? 0 : tilesLeft, timeLeft: failed ? 0 : timeLeft,
         score: src ? src.score : score, combo: src ? src.combo : combo,
@@ -257,8 +287,10 @@
 
   // 存档结构校核：本地与云端回来的是同一份格式，统一在闸里过一遍
   function checkSave(s) {
-    if (!s || s.v !== 1) return null;
-    if (typeof s.level !== 'number' || s.level < 0 || s.level >= LEVELS.length) return null;
+    if (!s || (s.v !== 1 && s.v !== 2)) return null;   // v1 老存档按经典五关读
+    s.mode = s.mode === MODES.ENDLESS ? MODES.ENDLESS : MODES.CLASSIC;
+    if (typeof s.level !== 'number' || s.level < 0 ||
+        (s.mode === MODES.CLASSIC && s.level >= LEVELS.length)) return null;
     if (s.failed) return s;     // 失败档不带盘面，只记卡在哪一关
     if (!Array.isArray(s.grid) || s.grid.length !== H) return null;
     return s;
@@ -291,7 +323,7 @@
   function cloudMeta() {
     return {
       name: CLOUD_NAME,
-      summary: '第 ' + (level + 1) + ' 关 · ' + score + ' 分',
+      summary: (mode === MODES.ENDLESS ? '无尽 第 ' : '第 ') + (level + 1) + ' 关 · ' + score + ' 分',
       playtime: Math.round((Date.now() - bootAt) / 1000)
     };
   }
@@ -669,7 +701,7 @@
 
   // ---- 发牌 ----
   function deal() {
-    var lv = LEVELS[level];
+    var lv = levelCfg(level);
     var pool = [], i;
     var a = PAIRS - lv.syms;           // 前 a 种各给 4 块，其余各给 2 块，凑满 48 块
     for (i = 0; i < lv.syms; i++) { pool.push(SYM[i], SYM[i]); if (i < a) pool.push(SYM[i], SYM[i]); }
@@ -782,7 +814,7 @@
   // ---- 面板 ----
   function paint() {
     scoreEl.textContent = score;
-    if (score > best) { best = score; try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {} }
+    if (score > best) { best = score; try { localStorage.setItem(bestKey(), String(best)); } catch (e) {} }
     bestEl.textContent = best;
     leftEl.textContent = '第 ' + (level + 1) + ' 关 · ' + tilesLeft + ' 对' + (iceCount() ? ' · ' + iceCount() + ' 冰' : '');
     scoreLabel.textContent = combo > 1 && running ? '连击 ×' + combo : '得分';
@@ -804,13 +836,13 @@
   function paintTime() {
     var s = Math.ceil(timeLeft);
     timeEl.textContent = s + 's';
-    timeBar.style.width = Math.min(100, Math.max(0, timeLeft / LEVELS[level].secs * 100)) + '%';
+    timeBar.style.width = Math.min(100, Math.max(0, timeLeft / levelCfg(level).secs * 100)) + '%';
     // 续时按钮跟着秒数实时亮灭（paint 不会每帧跑），时间少于补时量且没到上限才可用
     adTimeBtn.disabled = !running || timeLeft >= 15 || adUsed.time >= AD_LIMIT;
     adHintText.textContent = adUsed.time >= AD_LIMIT ? '本局广告续时已用完'
       : (timeLeft < 15 ? '快没时间了？看广告 +15 秒' : '资源用完可看广告换，时间紧张可 +15 秒');
-    var warnAt = Math.min(20, LEVELS[level].secs * 0.3);   // 提醒阈值跟着关卡时长收窄，末关 45 秒不能过半就报警
-    var hotAt = Math.min(10, LEVELS[level].secs * 0.15);
+    var warnAt = Math.min(20, levelCfg(level).secs * 0.3);   // 提醒阈值跟着关卡时长收窄，末关 45 秒不能过半就报警
+    var hotAt = Math.min(10, levelCfg(level).secs * 0.15);
     var warn = running && timeLeft <= warnAt && timeLeft > 0;
     var hot = running && timeLeft <= hotAt && timeLeft > 0;
     bar.classList.toggle('warn', warn);
@@ -830,8 +862,8 @@
     // 秒数一变就响：末段滴答，跨过提醒线各给两声（阈值随关卡时长收窄）
     var s = Math.ceil(timeLeft);
     if (s !== lastSec) {
-      var warnAt = Math.min(20, LEVELS[level].secs * 0.3);
-      var hotAt = Math.min(10, LEVELS[level].secs * 0.15);
+      var warnAt = Math.min(20, levelCfg(level).secs * 0.3);
+      var hotAt = Math.min(10, levelCfg(level).secs * 0.15);
       if (lastSec > warnAt && s <= warnAt) sfx.warn();
       if (lastSec > hotAt && s <= hotAt) sfx.warn();
       if (s <= hotAt) sfx.tick(true); else if (s <= warnAt) sfx.tick(false);
@@ -864,22 +896,25 @@
     overMode = 'win';
     againBtn.textContent = '再来一局'; retryBtn.hidden = true;
     overTitle.textContent = LEVELS.length + ' 关全清';
-    overText.textContent = '最后一关用了 ' + (LEVELS[level].secs - left) + ' 秒，剩下的 ' + left + ' 秒折 ' + bonus + ' 分，本局 ' + score + ' 分。';
+    overText.textContent = '最后一关用了 ' + (levelCfg(level).secs - left) + ' 秒，剩下的 ' + left + ' 秒折 ' + bonus + ' 分，本局 ' + score + ' 分。';
     over.classList.add('on');
     paintOver();
   }
 
   // 清空一关不结账：分数与剩余资源带过去，弹一下过关页等玩家点「继续」
+  // 经典最后一关清完走 win() 结算；无尽没有终点，一直往下发牌
   function nextStage() {
     stopClock();
-    if (level >= LEVELS.length - 1) { win(); return; }
+    if (mode === MODES.CLASSIC && level >= LEVELS.length - 1) { win(); return; }
     sfx.stage();
     pendingNext = true;
-    var nx = LEVELS[level + 1];
+    var nx = levelCfg(level + 1);
     overMode = 'next';
     againBtn.textContent = '继续'; retryBtn.hidden = true;
     overTitle.textContent = '第 ' + (level + 1) + ' 关清空';
-    overText.textContent = '下一关 ' + nx.syms + ' 种图案、' + nx.secs + ' 秒、' + nx.ice + ' 块冰冻，分数照旧带过去。';
+    overText.textContent = (mode === MODES.ENDLESS && level + 1 >= LEVELS.length
+      ? '无尽继续：第 ' + (level + 2) + ' 关仍是 ' + nx.syms + ' 种图案、' + nx.secs + ' 秒、' + nx.ice + ' 块冰冻，分数照旧带过去。'
+      : '下一关 ' + nx.syms + ' 种图案、' + nx.secs + ' 秒、' + nx.ice + ' 块冰冻，分数照旧带过去。');
     over.classList.add('on');
     saveGame();   // 过关页停在这关的完成态，存档记当前进度，重开能接着进下一关
     paintOver();
@@ -893,7 +928,7 @@
     overMode = 'lose';
     againBtn.textContent = '再来一局'; retryBtn.hidden = false; retryBtn.textContent = '重试本关';
     overTitle.textContent = '时间到了';
-    overText.textContent = '卡在第 ' + (level + 1) + ' 关，还剩 ' + tilesLeft + ' 对没连上，本局 ' + score + ' 分。';
+    overText.textContent = modeName() + '卡在第 ' + (level + 1) + ' 关，还剩 ' + tilesLeft + ' 对没连上，本局 ' + score + ' 分。';
     over.classList.add('on');
     paintOver();
   }
@@ -974,7 +1009,7 @@
     overMode = '';
     againBtn.textContent = '再来一局'; retryBtn.hidden = true;
     paintOver();
-    beginRun(LEVELS[level].secs);
+    beginRun(levelCfg(level).secs);
     saveGame();
   }
 
@@ -986,7 +1021,7 @@
     overMode = '';
     againBtn.textContent = '再来一局'; retryBtn.hidden = true;
     paintOver();
-    beginRun(LEVELS[level].secs);
+    beginRun(levelCfg(level).secs);
     paint();
     saveGame();
   }
@@ -994,8 +1029,10 @@
   // 从存档恢复整局：盘面、冰冻、时间、分数、资源、广告次数原样还原
   function resumeGame(s) {
     stopClock();
-    // 存档停在过关页（盘面已清空）→ 恢复后直接进下一关
-    if (s.tilesLeft === 0 && s.level < LEVELS.length - 1) {
+    mode = s.mode || MODES.CLASSIC; paintMode();
+    best = readBest(); bestEl.textContent = best;
+    // 存档停在过关页（盘面已清空）→ 恢复后直接进下一关；经典第 5 关清完已结算清档
+    if (s.tilesLeft === 0 && (mode === MODES.ENDLESS || s.level < LEVELS.length - 1)) {
       level = s.level; pendingNext = true;
       score = s.score; combo = s.combo; lastMatch = s.lastMatch;
       hints = s.hints; shuffles = s.shuffles;
@@ -1158,6 +1195,18 @@
   reviveBtn.addEventListener('click', function () { playAd('revive'); });
 
   $('restart').addEventListener('click', function () { start(); });
+  // 切模式＝新开一局：正在打的时候先问一句，免得一键丢掉进度
+  function setMode(next) {
+    if (next === mode) return;
+    if (running && !window.confirm('切换模式会重开一局，确定吗？')) return;
+    mode = next;
+    try { localStorage.setItem(MODE_KEY, mode); } catch (e) {}
+    paintMode();
+    best = readBest(); bestEl.textContent = best;
+    start();
+  }
+  modeClassicBtn.addEventListener('click', function () { setMode(MODES.CLASSIC); });
+  modeEndlessBtn.addEventListener('click', function () { setMode(MODES.ENDLESS); });
   // 页面被盖住/切后台时再落一次档：云端节流中也会留作待补传
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && running) saveGame();
@@ -1173,17 +1222,20 @@
     if (overMode === 'lose') retryLevel();
   });
 
-  // 启动：先建一个空 grid（恢复盘面要往里写），最高分照常读，再看有没有存档
+  // 启动：先建一个空 grid（恢复盘面要往里写），按上次选的模式读最高分，再看有没有存档
   grid = [];
   for (var gy = 0; gy < H; gy++) grid.push(new Array(W).fill(0));
-  best = 0;
-  try { best = parseInt(localStorage.getItem(BEST_KEY), 10) || 0; } catch (e) {}
+  try { mode = localStorage.getItem(MODE_KEY) === MODES.ENDLESS ? MODES.ENDLESS : MODES.CLASSIC; } catch (e) {}
+  paintMode();
+  best = readBest();
   bestEl.textContent = best;
 
   var saved = loadGame();
 
   // 存档选择卡：主按钮继续（或从卡住的那关重来），次按钮新开一局
   function showSaveCard(s) {
+    mode = s.mode || MODES.CLASSIC; paintMode();
+    best = readBest(); bestEl.textContent = best;
     level = s.level;
     score = s.score;
     combo = s.combo; lastMatch = s.lastMatch;
@@ -1200,17 +1252,17 @@
       overMode = 'failed';
       againBtn.textContent = '从第 ' + (level + 1) + ' 关重来';
       retryBtn.hidden = false; retryBtn.textContent = '新开一局';
-      overTitle.textContent = '上次卡在第 ' + (level + 1) + ' 关';
+      overTitle.textContent = '上次在' + modeName() + '卡到第 ' + (level + 1) + ' 关';
       overText.textContent = '本局 ' + score + ' 分。从这关重来，分数回到进关时的 ' + score + ' 分。';
     } else {
       tilesLeft = s.tilesLeft;
       paint();
       timeEl.textContent = Math.ceil(s.timeLeft) + 's';
-      timeBar.style.width = Math.min(100, Math.max(0, s.timeLeft / LEVELS[s.level].secs * 100)) + '%';
+      timeBar.style.width = Math.min(100, Math.max(0, s.timeLeft / levelCfg(s.level).secs * 100)) + '%';
       overMode = 'resume';
       againBtn.textContent = '继续上次对局'; retryBtn.hidden = false; retryBtn.textContent = '新开一局';
       overTitle.textContent = '接着玩？';
-      overText.textContent = '上次停在第 ' + (s.level + 1) + ' 关 · ' + Math.ceil(s.timeLeft) + ' 秒 · ' + s.score + ' 分。';
+      overText.textContent = '上次在' + modeName() + '停到第 ' + (level + 1) + ' 关 · ' + Math.ceil(s.timeLeft) + ' 秒 · ' + s.score + ' 分。';
     }
     over.classList.add('on');
     paintOver();
