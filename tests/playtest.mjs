@@ -94,8 +94,8 @@ function findPair(cands, board = cands) {
   const ok = (a, c) => {
     if (a.y === c.y && hClear(a.y, a.x, c.x)) return true
     if (a.x === c.x && vClear(a.x, a.y, c.y)) return true
-    if (empty(a.x, c.y) && hClear(a.y, a.x, c.x) && vClear(c.x, a.y, c.y)) return true
-    if (empty(c.x, a.y) && vClear(a.x, a.y, c.y) && hClear(c.y, a.x, c.x)) return true
+    if (empty(a.x, c.y) && vClear(a.x, a.y, c.y) && hClear(c.y, a.x, c.x)) return true
+    if (empty(c.x, a.y) && hClear(a.y, a.x, c.x) && vClear(c.x, a.y, c.y)) return true
     for (let x = 0; x < W; x++) {
       if (x === a.x || x === c.x || !empty(x, a.y) || !empty(x, c.y)) continue
       if (hClear(a.y, a.x, x) && vClear(x, a.y, c.y) && hClear(c.y, x, c.x)) return true
@@ -128,11 +128,14 @@ async function playRun(browser, url, persona) {
 
   try {
     await page.goto(url)
+    if (await page.locator('#menu').isVisible()) await page.click('#menuStart')
+    if (await page.locator('#tutorial').isVisible()) await page.click('#tutorialSkip')
     await page.mouse.click(2, 2)                 // 首次交互才允许出声
-    // 有存档时开局停在「接着玩？」卡：点次按钮新开一局，保证每局从第一关干净开始
+    // 失败存档或结算卡：先进入重开遮罩，再明确开始，保证每局从第一关干净开始。
     if (await page.locator('#over').evaluate((e) => e.classList.contains('on'))) {
-      await page.click('#retry')
-      await sleep(120)
+      await page.click('#restart')
+      await page.click('#menuStart')
+      if (await page.locator('#tutorial').isVisible()) await page.click('#tutorialSkip')
     }
     const started = Date.now()
     let levelStart = started
@@ -143,8 +146,8 @@ async function playRun(browser, url, persona) {
       if (!m.levelTotal && !st.over) { m.levelTotal = st.timeSec; m.levelTotals.push(st.timeSec) }   // 进关时先记下这关给多少秒
       if (st.over) {
         if (/关全清/.test(st.title)) { m.won = true; m.score = st.score; m.levelTimes.push(sec(Date.now() - levelStart)); m.levelSlack.push(st.timeSec); break }
-        if (st.title === '时间到了') { m.score = st.score; break }
-        m.levelsCleared++                        // 「第 N 关清空」
+        if (st.title === '时间到！') { m.score = st.score; break }
+        m.levelsCleared++                        // 「第 N 关完成」
         m.levelTimes.push(sec(Date.now() - levelStart))
         m.levelSlack.push(st.timeSec)            // 过关时还剩多少秒：时间余量越厚，这关越松
         await page.click('#again')

@@ -56,8 +56,8 @@ function findPath(board, a, b) {
   const vClear = (x, y1, y2) => { for (let y = Math.min(y1, y2) + 1; y < Math.max(y1, y2); y++) if (board[x + ',' + y]) return false; return true }
   if (a.y === b.y && hClear(a.y, a.x, b.x)) return true
   if (a.x === b.x && vClear(a.x, a.y, b.y)) return true
-  if (empty(a.x, b.y) && hClear(a.y, a.x, b.x) && vClear(b.x, a.y, b.y)) return true
-  if (empty(b.x, a.y) && vClear(a.x, a.y, b.y) && hClear(b.y, a.x, b.x)) return true
+  if (empty(a.x, b.y) && vClear(a.x, a.y, b.y) && hClear(b.y, a.x, b.x)) return true
+  if (empty(b.x, a.y) && hClear(a.y, a.x, b.x) && vClear(b.x, a.y, b.y)) return true
   for (let x = 0; x < W; x++) {
     if (x === a.x || x === b.x) continue
     if (!empty(x, a.y) || !empty(x, b.y)) continue
@@ -177,6 +177,8 @@ async function shots(url) {
 
   // ① 开局
   await page.goto(url, { waitUntil: 'load' })
+  if (await page.locator('#menu').isVisible()) await page.click('#menuStart')
+  if (await page.locator('#tutorial').isVisible()) await page.click('#tutorialSkip')
   await page.waitForSelector('#tiles .tile')
   await page.waitForTimeout(800)
   await page.screenshot({ path: join(OUT, 'screenshot-1.png') })
@@ -233,6 +235,8 @@ async function video(url) {
   })
 
   await page.goto(url, { waitUntil: 'load' })
+  if (await page.locator('#menu').isVisible()) await page.click('#menuStart')
+  if (await page.locator('#tutorial').isVisible()) await page.click('#tutorialSkip')
   await page.waitForSelector('#tiles .tile')
   await page.waitForTimeout(1800)
   await clickTile(page, pickPair(await readBoard(page))[0])

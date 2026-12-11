@@ -2,6 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --test tests/ux.mjs",
     "intro": "node scripts/intro.mjs",
     "intro:check": "node scripts/intro.mjs check",
     "pack:taptap": "node scripts/pack-taptap.mjs",
